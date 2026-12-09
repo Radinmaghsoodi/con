@@ -7,27 +7,44 @@ import subprocess
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-SOURCE_URL = "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt"
+# لینک‌های ساب خود را داخل این لیست قرار دهید (۱ تا ۱۰ یا بیشتر)
+SOURCE_URLS = [
+    "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt",
+    # "https://example.com/sub2",
+    # "https://example.com/sub3",
+]
+
 OUTPUT_FILE = "sub"
 TEST_URL = "http://www.gstatic.com/generate_204"
 
-CUSTOM_NAME = "DANI VPN"
+CUSTOM_NAME = "Radin VPN"
 INCLUDE_PING_IN_NAME = True
 
 TIMEOUT = 6
 MAX_WORKERS = 15
 
-def fetch_configs(url):
-    resp = requests.get(url, timeout=15)
-    resp.raise_for_status()
-    content = resp.text.strip()
-    try:
-        decoded = base64.b64decode(content + "==").decode("utf-8", errors="ignore")
-        if "://" in decoded:
-            content = decoded
-    except Exception:
-        pass
-    return [line.strip() for line in content.splitlines() if line.strip() and not line.startswith("#")]
+def fetch_all_configs(urls):
+    all_configs = []
+    for url in urls:
+        url = url.strip()
+        if not url:
+            continue
+        try:
+            resp = requests.get(url, timeout=15)
+            resp.raise_for_status()
+            content = resp.text.strip()
+            try:
+                decoded = base64.b64decode(content + "==").decode("utf-8", errors="ignore")
+                if "://" in decoded:
+                    content = decoded
+            except Exception:
+                pass
+            lines = [line.strip() for line in content.splitlines() if line.strip() and not line.startswith("#")]
+            print(f"[Fetched] {len(lines)} configs from {url[:45]}...")
+            all_configs.extend(lines)
+        except Exception as e:
+            print(f"[Error] Failed to fetch {url[:45]}... ({e})")
+    return all_configs
 
 def rename_config(uri, new_name):
     if uri.startswith("vmess://"):
@@ -240,13 +257,12 @@ def test_single_config(index, uri):
     return None
 
 def main():
-    print("Fetching configs...")
-    configs = fetch_configs(SOURCE_URL)
-    print(f"Total fetched: {len(configs)}")
-
+    print("Fetching configs from sources...")
+    configs = fetch_all_configs(SOURCE_URLS)
     unique_configs = list(dict.fromkeys(configs))
-    working = []
+    print(f"Total unique configs to test: {len(unique_configs)}")
 
+    working = []
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         futures = {
             executor.submit(test_single_config, idx, uri): uri
