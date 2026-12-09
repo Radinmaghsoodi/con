@@ -17,11 +17,11 @@ SOURCE_URLS = [
 OUTPUT_FILE = "sub"
 TEST_URL = "http://www.gstatic.com/generate_204"
 
-CUSTOM_NAME = "Radin VPN"
+CUSTOM_NAME = "DANI VPN"
 INCLUDE_PING_IN_NAME = True
 
 TIMEOUT = 6
-MAX_WORKERS = 15
+MAX_WORKERS = 30
 
 def fetch_all_configs(urls):
     all_configs = []
