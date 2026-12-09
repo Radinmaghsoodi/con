@@ -24,13 +24,11 @@ SOURCE_URLS = [
 
 OUTPUT_FILE = "sub"
 
-# آدرس‌های سبک با پاسخ چند بایتی (بدون ریدایرکت و بدون دانلود صفحه سنگین)
 TEST_TARGETS = [
     ("Telegram API", "https://api.telegram.org/bot0/getMe"),
     ("Google 204", "https://www.gstatic.com/generate_204"),
 ]
 
-# اگر True باشد باز کردن هر دو کافیست؛ اگر False باشد حداقل یکی کافیست
 REQUIRE_ALL_TARGETS = False
 IRAN_OPTIMIZED_ONLY = False
 
@@ -39,9 +37,10 @@ INCLUDE_PING_IN_NAME = True
 
 MAX_HEALTHY_CONFIGS = 20
 MAX_TCP_CANDIDATES = 120
+BATCH_SIZE = 15   # تقسیم به دسته‌های ۱۵ تایی تا خرابی یک کانفیگ کل برنامه را متوقف نکند
 TCP_TIMEOUT = 2.0
 HTTP_TIMEOUT = 7
-MAX_WORKERS = 15  # متناسب با ۲ هسته CPU گیت‌هاب برای جلوگیری از تایم‌اوت کاذب
+MAX_WORKERS = 15
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -194,16 +193,17 @@ def parse_vless(uri):
         return None
     user_obj = {
         "id": parsed.username,
-        "encryption": params.get("encryption") or "none",
+        "encryption": "none",
     }
-    if params.get("flow"):
-        user_obj["flow"] = params["flow"]
+    flow = params.get("flow", "")
+    if flow in ("xtls-rprx-vision", "xtls-rprx-vision-udp443"):
+        user_obj["flow"] = flow
     return {
         "protocol": "vless",
         "settings": {
             "vnext": [{
                 "address": parsed.hostname,
-                "port": parsed.port or 443,
+                "port": int(parsed.port or 443),
                 "users": [user_obj]
             }]
         },
@@ -259,7 +259,7 @@ def parse_trojan(uri):
         "settings": {
             "servers": [{
                 "address": parsed.hostname,
-                "port": parsed.port or 443,
+                "port": int(parsed.port or 443),
                 "password": parsed.username
             }]
         },
@@ -318,11 +318,11 @@ def build_stream_settings(params, default_host):
             "fingerprint": params.get("fp") or "chrome"
         }
         if params.get("alpn"):
-            stream["tlsSettings"]["alpn"] = params["alpn"].split(",")
+            stream["tlsSettings"]["alpn"] = [a for a in params["alpn"].split(",") if a]
 
     elif security == "reality":
-        pbk = params.get("pbk", "")
-        sni = params.get("sni", "")
+        pbk = params.get("pbk", "").strip()
+        sni = params.get("sni", "").strip()
         if not pbk or not sni:
             return None
         stream["realitySettings"] = {
@@ -339,11 +339,20 @@ def build_stream_settings(params, default_host):
             "headers": {"Host": params.get("host") or params.get("sni") or default_host}
         }
     elif net == "grpc":
+        svc = params.get("serviceName", "").strip()
+        if not svc:
+            return None
         stream["grpcSettings"] = {
-            "serviceName": params.get("serviceName", "")
+            "serviceName": svc
         }
-    elif net in ("httpupgrade", "xhttp", "splithttp"):
+    elif net == "httpupgrade":
         stream["httpupgradeSettings"] = {
+            "path": params.get("path") or "/",
+            "host": params.get("host") or default_host
+        }
+    elif net in ("xhttp", "splithttp"):
+        stream["network"] = "xhttp"
+        stream["xhttpSettings"] = {
             "path": params.get("path") or "/",
             "host": params.get("host") or default_host
         }
@@ -373,11 +382,9 @@ def test_port_real(port, uri):
     for _, url in TEST_TARGETS:
         try:
             start_time = time.time()
-            # allow_redirects=False برای جلوگیری از دانلود صفحات سنگین
             resp = session.get(url, proxies=proxies, timeout=HTTP_TIMEOUT, allow_redirects=False)
             elapsed = int((time.time() - start_time) * 1000)
 
-            # کد 401 برای getMe تلگرام و کد 204 برای گوگل یعنی ارتباط کامل و موفق با سرور مقصد
             if resp.status_code in (200, 204, 301, 302, 401, 404) and elapsed < (HTTP_TIMEOUT * 1000):
                 delays.append(elapsed)
             elif REQUIRE_ALL_TARGETS:
@@ -392,16 +399,14 @@ def test_port_real(port, uri):
     avg_delay = int(sum(delays) / len(delays))
     return (avg_delay, uri)
 
-def run_single_xray_batch(candidates):
+def test_xray_chunk(chunk_uris, base_port):
     inbounds = []
     outbounds = [{"protocol": "blackhole", "tag": "block"}]
     rules = []
     port_map = {}
 
-    base_port = 30000
     valid_idx = 0
-
-    for uri in candidates:
+    for uri in chunk_uris:
         try:
             ob = uri_to_outbound(uri)
             if not ob:
@@ -429,11 +434,10 @@ def run_single_xray_batch(candidates):
         except Exception:
             continue
 
-    print(f"Valid Xray outbounds built: {len(port_map)}")
     if not port_map:
         return []
 
-    cfg_path = "/tmp/xray_master.json"
+    cfg_path = f"/tmp/xray_batch_{base_port}.json"
     master_config = {
         "log": {"loglevel": "error"},
         "inbounds": inbounds,
@@ -450,16 +454,18 @@ def run_single_xray_batch(candidates):
     proc = subprocess.Popen(
         ["./xray", "run", "-c", cfg_path],
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True
     )
 
     first_port = base_port
     port_ready = False
-    for _ in range(40):
+    for _ in range(30):
         if proc.poll() is not None:
-            err = proc.stderr.read()
-            print(f"[Xray Crash Error]: {err}")
+            out = proc.stdout.read().strip()
+            print(f"[Batch {base_port} Xray Error]: {out}")
+            if os.path.exists(cfg_path):
+                os.remove(cfg_path)
             return []
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             if s.connect_ex(("127.0.0.1", first_port)) == 0:
@@ -468,8 +474,9 @@ def run_single_xray_batch(candidates):
         time.sleep(0.1)
 
     if not port_ready:
-        print("[Error] Xray did not open ports in time.")
         proc.kill()
+        if os.path.exists(cfg_path):
+            os.remove(cfg_path)
         return []
 
     working = []
@@ -483,7 +490,6 @@ def run_single_xray_batch(candidates):
                 res = future.result()
                 if res:
                     working.append(res)
-                    print(f"[OK] {res[0]}ms (Total healthy: {len(working)})")
     finally:
         proc.terminate()
         try:
@@ -494,6 +500,18 @@ def run_single_xray_batch(candidates):
             os.remove(cfg_path)
 
     return working
+
+def run_all_batches(candidates):
+    all_working = []
+    for i in range(0, len(candidates), BATCH_SIZE):
+        chunk = candidates[i:i + BATCH_SIZE]
+        base_port = 30000 + i
+        res = test_xray_chunk(chunk, base_port)
+        all_working.extend(res)
+        print(f"Batch {i // BATCH_SIZE + 1}: found {len(res)} healthy (Total so far: {len(all_working)})")
+        if len(all_working) >= MAX_HEALTHY_CONFIGS * 2:
+            break
+    return all_working
 
 def main():
     t0 = time.time()
@@ -516,8 +534,8 @@ def main():
     tcp_candidates = asyncio.run(filter_tcp_fast(unique_configs))
     print(f"TCP alive candidates selected: {len(tcp_candidates)} (in {time.time() - t0:.1f}s)")
 
-    print("3. Testing real Telegram & Google 204 access via Xray...")
-    working = run_single_xray_batch(tcp_candidates)
+    print("3. Testing real Telegram & Google 204 access via Xray batches...")
+    working = run_all_batches(tcp_candidates)
 
     working.sort(key=lambda x: x[0])
     top_working = working[:MAX_HEALTHY_CONFIGS]
