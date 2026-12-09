@@ -16,8 +16,8 @@ TELEGRAM_CHANNELS = [
 ]
 
 SOURCE_URLS = [
-    "https://sub.sudopingi.com:8443/sub/djMsMjQ4NTQsMTc5NTkwMDk1MA.zo7PNbi09SOzfKQXjpn1GjxbKFER32wrbDVIUH9It1A",
-    "https://nwa9o-nue7glq5z2vfrhfzk9.qej0m089csnu8b1t.workers.dev/sBl0L_UxoF-0a5/sub/raw?app=xray#%F0%9F%92%A6%20BPB%20Raw",
+    "https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_base64_Sub.txt",
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt",
 ]
 
 OUTPUT_FILE = "sub"
