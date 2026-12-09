@@ -24,24 +24,24 @@ SOURCE_URLS = [
 
 OUTPUT_FILE = "sub"
 
-# تست واقعی فقط روی تلگرام برای دقت بالا و حذف تایم‌اوت‌های کاذب اینستاگرام
+# آدرس‌های سبک با پاسخ چند بایتی (بدون ریدایرکت و بدون دانلود صفحه سنگین)
 TEST_TARGETS = [
-    ("Telegram", "https://api.telegram.org"),
+    ("Telegram API", "https://api.telegram.org/bot0/getMe"),
+    ("Google 204", "https://www.gstatic.com/generate_204"),
 ]
 
-REQUIRE_ALL_TARGETS = True
-
-# قرار دادن روی False تا تمام کانفیگ‌های ساب‌های شما (از جمله BPB) بدون محدودیت تست شوند
+# اگر True باشد باز کردن هر دو کافیست؛ اگر False باشد حداقل یکی کافیست
+REQUIRE_ALL_TARGETS = False
 IRAN_OPTIMIZED_ONLY = False
 
 CUSTOM_NAME = "DANI VPN"
 INCLUDE_PING_IN_NAME = True
 
-MAX_HEALTHY_CONFIGS = 20   # ذخیره ۲۰ کانفیگ برتر با کمترین پینگ واقعی
-MAX_TCP_CANDIDATES = 120   # بررسی ۱۲۰ کانفیگ سریع از نظر TCP
+MAX_HEALTHY_CONFIGS = 20
+MAX_TCP_CANDIDATES = 120
 TCP_TIMEOUT = 2.0
-HTTP_TIMEOUT = 6
-MAX_WORKERS = 30
+HTTP_TIMEOUT = 7
+MAX_WORKERS = 15  # متناسب با ۲ هسته CPU گیت‌هاب برای جلوگیری از تایم‌اوت کاذب
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -161,7 +161,7 @@ async def check_tcp_single(sem, uri):
             return None
 
 async def filter_tcp_fast(uris):
-    sem = asyncio.Semaphore(300)
+    sem = asyncio.Semaphore(250)
     tasks = [check_tcp_single(sem, uri) for uri in uris]
     results = await asyncio.gather(*tasks)
     alive = [r for r in results if r is not None]
@@ -192,17 +192,19 @@ def parse_vless(uri):
     stream = build_stream_settings(params, parsed.hostname)
     if not stream:
         return None
+    user_obj = {
+        "id": parsed.username,
+        "encryption": params.get("encryption") or "none",
+    }
+    if params.get("flow"):
+        user_obj["flow"] = params["flow"]
     return {
         "protocol": "vless",
         "settings": {
             "vnext": [{
                 "address": parsed.hostname,
                 "port": parsed.port or 443,
-                "users": [{
-                    "id": parsed.username,
-                    "encryption": params.get("encryption", "none"),
-                    "flow": params.get("flow", "")
-                }]
+                "users": [user_obj]
             }]
         },
         "streamSettings": stream
@@ -213,14 +215,16 @@ def parse_vmess(uri):
     data = json.loads(base64.b64decode(raw + "==").decode("utf-8"))
     if not data.get("add") or not data.get("id"):
         return None
+    tls_val = data.get("tls")
+    security = "tls" if tls_val == "tls" else "none"
     params = {
-        "type": data.get("net", "tcp"),
-        "security": data.get("tls", ""),
-        "sni": data.get("sni", data.get("host", "")),
-        "host": data.get("host", ""),
-        "path": data.get("path", "/"),
-        "alpn": data.get("alpn", ""),
-        "fp": data.get("fp", "")
+        "type": data.get("net") or "tcp",
+        "security": security,
+        "sni": data.get("sni") or data.get("host") or "",
+        "host": data.get("host") or "",
+        "path": data.get("path") or "/",
+        "alpn": data.get("alpn") or "",
+        "fp": data.get("fp") or ""
     }
     stream = build_stream_settings(params, data["add"])
     if not stream:
@@ -234,7 +238,7 @@ def parse_vmess(uri):
                 "users": [{
                     "id": data["id"],
                     "alterId": int(data.get("aid", 0)),
-                    "security": data.get("scy", "auto")
+                    "security": data.get("scy") or "auto"
                 }]
             }]
         },
@@ -298,10 +302,10 @@ def parse_ss(uri):
     }
 
 def build_stream_settings(params, default_host):
-    net = params.get("type", "tcp")
+    net = params.get("type") or "tcp"
     if net not in ("tcp", "ws", "grpc", "httpupgrade", "xhttp", "splithttp"):
         return None
-    security = params.get("security", "none")
+    security = params.get("security") or "none"
     if security not in ("none", "tls", "reality"):
         return None
 
@@ -326,12 +330,12 @@ def build_stream_settings(params, default_host):
             "fingerprint": params.get("fp") or "chrome",
             "publicKey": pbk,
             "shortId": params.get("sid", ""),
-            "spiderX": params.get("spx", "/")
+            "spiderX": params.get("spx") or "/"
         }
 
     if net == "ws":
         stream["wsSettings"] = {
-            "path": params.get("path", "/"),
+            "path": params.get("path") or "/",
             "headers": {"Host": params.get("host") or params.get("sni") or default_host}
         }
     elif net == "grpc":
@@ -340,7 +344,7 @@ def build_stream_settings(params, default_host):
         }
     elif net in ("httpupgrade", "xhttp", "splithttp"):
         stream["httpupgradeSettings"] = {
-            "path": params.get("path", "/"),
+            "path": params.get("path") or "/",
             "host": params.get("host") or default_host
         }
     return stream
@@ -369,10 +373,12 @@ def test_port_real(port, uri):
     for _, url in TEST_TARGETS:
         try:
             start_time = time.time()
-            resp = session.get(url, proxies=proxies, timeout=HTTP_TIMEOUT, allow_redirects=True)
+            # allow_redirects=False برای جلوگیری از دانلود صفحات سنگین
+            resp = session.get(url, proxies=proxies, timeout=HTTP_TIMEOUT, allow_redirects=False)
             elapsed = int((time.time() - start_time) * 1000)
 
-            if resp.status_code in (200, 204, 302) and elapsed < (HTTP_TIMEOUT * 1000):
+            # کد 401 برای getMe تلگرام و کد 204 برای گوگل یعنی ارتباط کامل و موفق با سرور مقصد
+            if resp.status_code in (200, 204, 301, 302, 401, 404) and elapsed < (HTTP_TIMEOUT * 1000):
                 delays.append(elapsed)
             elif REQUIRE_ALL_TARGETS:
                 return None
@@ -510,7 +516,7 @@ def main():
     tcp_candidates = asyncio.run(filter_tcp_fast(unique_configs))
     print(f"TCP alive candidates selected: {len(tcp_candidates)} (in {time.time() - t0:.1f}s)")
 
-    print("3. Testing real Telegram access via single Xray core (SOCKS5)...")
+    print("3. Testing real Telegram & Google 204 access via Xray...")
     working = run_single_xray_batch(tcp_candidates)
 
     working.sort(key=lambda x: x[0])
