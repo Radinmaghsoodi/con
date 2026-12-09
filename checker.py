@@ -1,27 +1,66 @@
 import os
 import json
 import time
+import socket
 import base64
 import urllib.parse
 import subprocess
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# لینک‌های ساب خود را داخل این لیست قرار دهید (۱ تا ۱۰ یا بیشتر)
+# لینک‌های ساب مبدا را اینجا قرار دهید
 SOURCE_URLS = [
     "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt",
-    # "https://example.com/sub2",
-    # "https://example.com/sub3",
 ]
 
 OUTPUT_FILE = "sub"
-TEST_URL = "http://www.gstatic.com/generate_204"
 
-CUSTOM_NAME = "DANI VPN"
+# آدرس‌های تست واقعی (پینگ بر اساس میانگین یا حداکثر زمان پاسخ این سایت‌ها محاسبه می‌شود)
+TEST_TARGETS = [
+    ("Telegram", "https://api.telegram.org"),
+    ("YouTube", "https://www.youtube.com/generate_204"),
+    ("Instagram", "https://www.instagram.com"),
+]
+
+# اگر True باشد کانفیگ باید هر ۳ سایت را باز کند؛ اگر False باشد باز کردن حداقل یکی کافیست
+REQUIRE_ALL_TARGETS = True
+
+CUSTOM_NAME = "Radin VPN"
 INCLUDE_PING_IN_NAME = True
 
-TIMEOUT = 6
-MAX_WORKERS = 30
+TIMEOUT = 7
+MAX_WORKERS = 20
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+}
+
+def get_free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+def wait_for_port(port, timeout=3.0):
+    start = time.time()
+    while time.time() - start < timeout:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.2)
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                return True
+        time.sleep(0.1)
+    return False
+
+def get_base_fingerprint(uri):
+    uri = uri.strip()
+    if uri.startswith("vmess://"):
+        try:
+            raw = uri.replace("vmess://", "")
+            data = json.loads(base64.b64decode(raw + "==").decode("utf-8"))
+            data.pop("ps", None)
+            return f"vmess://{data.get('add')}:{data.get('port')}:{data.get('id')}:{data.get('net')}:{data.get('path', '')}"
+        except Exception:
+            return uri
+    return uri.split("#")[0].strip()
 
 def fetch_all_configs(urls):
     all_configs = []
@@ -39,7 +78,11 @@ def fetch_all_configs(urls):
                     content = decoded
             except Exception:
                 pass
-            lines = [line.strip() for line in content.splitlines() if line.strip() and not line.startswith("#")]
+            lines = [
+                line.strip() for line in content.splitlines()
+                if line.strip() and not line.strip().startswith("#")
+                and line.strip().startswith(("vless://", "vmess://", "trojan://", "ss://"))
+            ]
             print(f"[Fetched] {len(lines)} configs from {url[:45]}...")
             all_configs.extend(lines)
         except Exception as e:
@@ -47,6 +90,7 @@ def fetch_all_configs(urls):
     return all_configs
 
 def rename_config(uri, new_name):
+    uri = uri.strip()
     if uri.startswith("vmess://"):
         try:
             raw = uri.replace("vmess://", "")
@@ -57,12 +101,14 @@ def rename_config(uri, new_name):
         except Exception:
             return uri
     else:
-        base_uri = uri.split("#")[0]
-        encoded_name = urllib.parse.quote(new_name)
+        base_uri = uri.split("#")[0].strip()
+        encoded_name = urllib.parse.quote(new_name, safe="")
         return f"{base_uri}#{encoded_name}"
 
 def parse_vless(uri):
     parsed = urllib.parse.urlparse(uri)
+    if not parsed.hostname or not parsed.username:
+        return None
     params = dict(urllib.parse.parse_qsl(parsed.query))
     return {
         "protocol": "vless",
@@ -81,7 +127,7 @@ def parse_vless(uri):
     }
 
 def parse_vmess(uri):
-    raw = uri.replace("vmess://", "")
+    raw = uri.replace("vmess://", "").split("#")[0]
     data = json.loads(base64.b64decode(raw + "==").decode("utf-8"))
     params = {
         "type": data.get("net", "tcp"),
@@ -110,6 +156,8 @@ def parse_vmess(uri):
 
 def parse_trojan(uri):
     parsed = urllib.parse.urlparse(uri)
+    if not parsed.hostname or not parsed.username:
+        return None
     params = dict(urllib.parse.parse_qsl(parsed.query))
     params.setdefault("security", "tls")
     return {
@@ -204,13 +252,14 @@ def uri_to_outbound(uri):
 
 def test_single_config(index, uri):
     proc = None
-    cfg_path = f"/tmp/xray_{index}.json"
+    local_port = get_free_port()
+    cfg_path = f"/tmp/xray_{index}_{local_port}.json"
     try:
         outbound = uri_to_outbound(uri)
         if not outbound:
             return None
 
-        local_port = 20000 + index
+        outbound["tag"] = "proxy"
         config = {
             "log": {"loglevel": "none"},
             "inbounds": [{
@@ -218,7 +267,18 @@ def test_single_config(index, uri):
                 "listen": "127.0.0.1",
                 "protocol": "http"
             }],
-            "outbounds": [outbound]
+            "outbounds": [
+                outbound,
+                {"protocol": "blackhole", "tag": "block"}
+            ],
+            "routing": {
+                "domainStrategy": "AsIs",
+                "rules": [{
+                    "type": "field",
+                    "port": "0-65535",
+                    "outboundTag": "proxy"
+                }]
+            }
         }
 
         with open(cfg_path, "w") as f:
@@ -229,20 +289,41 @@ def test_single_config(index, uri):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL
         )
-        time.sleep(0.4)
 
+        if not wait_for_port(local_port, timeout=3.0):
+            return None
+
+        session = requests.Session()
+        session.trust_env = False
+        session.headers.update(HEADERS)
         proxies = {
             "http": f"http://127.0.0.1:{local_port}",
             "https": f"http://127.0.0.1:{local_port}"
         }
 
-        start_time = time.time()
-        resp = requests.get(TEST_URL, proxies=proxies, timeout=TIMEOUT)
-        delay = int((time.time() - start_time) * 1000)
+        delays = []
+        for site_name, url in TEST_TARGETS:
+            try:
+                start_time = time.time()
+                resp = session.get(url, proxies=proxies, timeout=TIMEOUT, allow_redirects=True)
+                elapsed = int((time.time() - start_time) * 1000)
 
-        if resp.status_code == 204:
-            print(f"[OK] {delay}ms")
-            return (delay, uri)
+                # کدهای وضعیت 200، 204 یا 302 نشان‌دهنده پاسخ واقعی سرور مقصد است
+                if resp.status_code in (200, 204, 302) and elapsed < (TIMEOUT * 1000):
+                    delays.append(elapsed)
+                elif REQUIRE_ALL_TARGETS:
+                    return None
+            except Exception:
+                if REQUIRE_ALL_TARGETS:
+                    return None
+
+        if not delays:
+            return None
+
+        avg_delay = int(sum(delays) / len(delays))
+        print(f"[OK] Avg: {avg_delay}ms (Passed {len(delays)}/{len(TEST_TARGETS)})")
+        return (avg_delay, uri)
+
     except Exception:
         pass
     finally:
@@ -258,8 +339,16 @@ def test_single_config(index, uri):
 
 def main():
     print("Fetching configs from sources...")
-    configs = fetch_all_configs(SOURCE_URLS)
-    unique_configs = list(dict.fromkeys(configs))
+    raw_configs = fetch_all_configs(SOURCE_URLS)
+
+    seen_fingerprints = set()
+    unique_configs = []
+    for uri in raw_configs:
+        fp = get_base_fingerprint(uri)
+        if fp not in seen_fingerprints:
+            seen_fingerprints.add(fp)
+            unique_configs.append(uri)
+
     print(f"Total unique configs to test: {len(unique_configs)}")
 
     working = []
@@ -283,9 +372,12 @@ def main():
             final_name = f"{CUSTOM_NAME} #{idx}"
         renamed_uris.append(rename_config(uri, final_name))
 
-    print(f"Healthy configs: {len(renamed_uris)}")
+    print(f"Healthy configs saved: {len(renamed_uris)}")
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-        f.write("\n".join(renamed_uris) + "\n")
+        if renamed_uris:
+            f.write("\n".join(renamed_uris) + "\n")
+        else:
+            f.write("")
 
 if __name__ == "__main__":
     main()
