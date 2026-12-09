@@ -188,7 +188,6 @@ def parse_vless(uri):
     if not parsed.hostname or not parsed.username:
         return None
     params = dict(urllib.parse.parse_qsl(parsed.query))
-    # Xray 26+ کانفیگ‌های vless بدون tls یا reality را روی IP عمومی رد می‌کند
     security = params.get("security") or "none"
     if security not in ("tls", "reality"):
         return None
@@ -316,7 +315,6 @@ def build_stream_settings(params, default_host):
     stream = {"network": net, "security": security}
 
     if security == "tls":
-        # حذف allowInsecure که در Xray 26+ حذف شده است
         stream["tlsSettings"] = {
             "serverName": params.get("sni") or params.get("host") or default_host,
             "fingerprint": params.get("fp") or "chrome"
