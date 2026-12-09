@@ -10,40 +10,38 @@ import subprocess
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# ۱. یوزرنیم کانال‌های تلگرامی عمومی (بدون @) که کانفیگ می‌گذارند
+# ۱. یوزرنیم کانال‌های تلگرامی عمومی (بدون @)
 TELEGRAM_CHANNELS = [
     "Raydikalx",
     "Outline_Vpn",
-
 ]
 
-# ۲. لینک‌های ساب مستقیم (اگر ساب سالمی داشتید اینجا بگذارید)
+# ۲. لینک‌های ساب مستقیم شما
 SOURCE_URLS = [
     "https://sub.sudopingi.com:8443/sub/djMsMjQ4NTQsMTc5NTkwMDk1MA.zo7PNbi09SOzfKQXjpn1GjxbKFER32wrbDVIUH9It1A",
-    "https://nwa9o-nue7glq5z2vfrhfzk9.qej0m089csnu8b1t.workers.dev/sBl0L_UxoF-0a5/sub/raw?app=xray#%F0%9F%92%A6%20BPB%20Raw"
+    "https://nwa9o-nue7glq5z2vfrhfzk9.qej0m089csnu8b1t.workers.dev/sBl0L_UxoF-0a5/sub/raw?app=xray#%F0%9F%92%A6%20BPB%20Raw",
 ]
 
 OUTPUT_FILE = "sub"
 
+# تست واقعی فقط روی تلگرام برای دقت بالا و حذف تایم‌اوت‌های کاذب اینستاگرام
 TEST_TARGETS = [
     ("Telegram", "https://api.telegram.org"),
-    ("YouTube", "https://www.youtube.com/generate_204"),
-    ("Instagram", "https://www.instagram.com"),
 ]
 
 REQUIRE_ALL_TARGETS = True
 
-# فیلتر اختصاصی ایران: فقط کانفیگ‌های دارای Reality یا TLS نگه داشته شوند
-IRAN_OPTIMIZED_ONLY = True
+# قرار دادن روی False تا تمام کانفیگ‌های ساب‌های شما (از جمله BPB) بدون محدودیت تست شوند
+IRAN_OPTIMIZED_ONLY = False
 
 CUSTOM_NAME = "DANI VPN"
 INCLUDE_PING_IN_NAME = True
 
-MAX_HEALTHY_CONFIGS = 50
-MAX_TCP_CANDIDATES = 250
-TCP_TIMEOUT = 1.5
-HTTP_TIMEOUT = 5
-MAX_WORKERS = 40
+MAX_HEALTHY_CONFIGS = 20   # ذخیره ۲۰ کانفیگ برتر با کمترین پینگ واقعی
+MAX_TCP_CANDIDATES = 120   # بررسی ۱۲۰ کانفیگ سریع از نظر TCP
+TCP_TIMEOUT = 2.0
+HTTP_TIMEOUT = 6
+MAX_WORKERS = 30
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -64,7 +62,6 @@ def get_base_fingerprint(uri):
     return uri.split("#")[0].strip()
 
 def is_iran_friendly(uri):
-    """فیلتر کردن کانفیگ‌های مقاوم در برابر فیلترینگ ایران (Reality و TLS)"""
     if not IRAN_OPTIMIZED_ONLY:
         return True
     if uri.startswith("vless://"):
@@ -90,8 +87,7 @@ def scrape_telegram_channels(channels):
         try:
             resp = requests.get(url, headers=HEADERS, timeout=12)
             if resp.status_code == 200:
-                # تبدیل کاراکترهای HTML مثل & به &
-                text = resp.text.replace("&", "&")
+                text = resp.text.replace("\u0026amp;", "&").replace("&", "&")
                 matches = CONFIG_PATTERN.findall(text)
                 print(f"[Telegram @{ch}] Found {len(matches)} configs")
                 found.extend(matches)
@@ -102,7 +98,7 @@ def scrape_telegram_channels(channels):
 def fetch_sub_urls(urls):
     found = []
     for url in urls:
-        url = url.strip()
+        url = url.strip().split("#")[0]
         if not url:
             continue
         try:
@@ -193,6 +189,9 @@ def parse_vless(uri):
     if not parsed.hostname or not parsed.username:
         return None
     params = dict(urllib.parse.parse_qsl(parsed.query))
+    stream = build_stream_settings(params, parsed.hostname)
+    if not stream:
+        return None
     return {
         "protocol": "vless",
         "settings": {
@@ -206,12 +205,14 @@ def parse_vless(uri):
                 }]
             }]
         },
-        "streamSettings": build_stream_settings(params, parsed.hostname)
+        "streamSettings": stream
     }
 
 def parse_vmess(uri):
     raw = uri.replace("vmess://", "").split("#")[0]
     data = json.loads(base64.b64decode(raw + "==").decode("utf-8"))
+    if not data.get("add") or not data.get("id"):
+        return None
     params = {
         "type": data.get("net", "tcp"),
         "security": data.get("tls", ""),
@@ -221,6 +222,9 @@ def parse_vmess(uri):
         "alpn": data.get("alpn", ""),
         "fp": data.get("fp", "")
     }
+    stream = build_stream_settings(params, data["add"])
+    if not stream:
+        return None
     return {
         "protocol": "vmess",
         "settings": {
@@ -234,7 +238,7 @@ def parse_vmess(uri):
                 }]
             }]
         },
-        "streamSettings": build_stream_settings(params, data["add"])
+        "streamSettings": stream
     }
 
 def parse_trojan(uri):
@@ -243,6 +247,9 @@ def parse_trojan(uri):
         return None
     params = dict(urllib.parse.parse_qsl(parsed.query))
     params.setdefault("security", "tls")
+    stream = build_stream_settings(params, parsed.hostname)
+    if not stream:
+        return None
     return {
         "protocol": "trojan",
         "settings": {
@@ -252,7 +259,7 @@ def parse_trojan(uri):
                 "password": parsed.username
             }]
         },
-        "streamSettings": build_stream_settings(params, parsed.hostname)
+        "streamSettings": stream
     }
 
 def parse_ss(uri):
@@ -271,6 +278,13 @@ def parse_ss(uri):
         method, password = cred_part.split(":", 1)
         host, port = host_part.rsplit(":", 1)
 
+    valid_methods = {
+        "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305",
+        "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm"
+    }
+    if method not in valid_methods:
+        return None
+
     return {
         "protocol": "shadowsocks",
         "settings": {
@@ -285,23 +299,32 @@ def parse_ss(uri):
 
 def build_stream_settings(params, default_host):
     net = params.get("type", "tcp")
+    if net not in ("tcp", "ws", "grpc", "httpupgrade", "xhttp", "splithttp"):
+        return None
     security = params.get("security", "none")
+    if security not in ("none", "tls", "reality"):
+        return None
+
     stream = {"network": net, "security": security}
 
     if security == "tls":
         stream["tlsSettings"] = {
             "serverName": params.get("sni") or params.get("host") or default_host,
             "allowInsecure": True,
-            "fingerprint": params.get("fp", "chrome")
+            "fingerprint": params.get("fp") or "chrome"
         }
         if params.get("alpn"):
             stream["tlsSettings"]["alpn"] = params["alpn"].split(",")
 
     elif security == "reality":
+        pbk = params.get("pbk", "")
+        sni = params.get("sni", "")
+        if not pbk or not sni:
+            return None
         stream["realitySettings"] = {
-            "serverName": params.get("sni", ""),
-            "fingerprint": params.get("fp", "chrome"),
-            "publicKey": params.get("pbk", ""),
+            "serverName": sni,
+            "fingerprint": params.get("fp") or "chrome",
+            "publicKey": pbk,
             "shortId": params.get("sid", ""),
             "spiderX": params.get("spx", "/")
         }
@@ -315,7 +338,7 @@ def build_stream_settings(params, default_host):
         stream["grpcSettings"] = {
             "serviceName": params.get("serviceName", "")
         }
-    elif net == "httpupgrade":
+    elif net in ("httpupgrade", "xhttp", "splithttp"):
         stream["httpupgradeSettings"] = {
             "path": params.get("path", "/"),
             "host": params.get("host") or default_host
@@ -338,8 +361,8 @@ def test_port_real(port, uri):
     session.trust_env = False
     session.headers.update(HEADERS)
     proxies = {
-        "http": f"http://127.0.0.1:{port}",
-        "https": f"http://127.0.0.1:{port}"
+        "http": f"socks5h://127.0.0.1:{port}",
+        "https": f"socks5h://127.0.0.1:{port}"
     }
 
     delays = []
@@ -386,7 +409,8 @@ def run_single_xray_batch(candidates):
                 "tag": in_tag,
                 "port": port,
                 "listen": "127.0.0.1",
-                "protocol": "http"
+                "protocol": "socks",
+                "settings": {"udp": True}
             })
             outbounds.append(ob)
             rules.append({
@@ -399,12 +423,13 @@ def run_single_xray_batch(candidates):
         except Exception:
             continue
 
+    print(f"Valid Xray outbounds built: {len(port_map)}")
     if not port_map:
         return []
 
     cfg_path = "/tmp/xray_master.json"
     master_config = {
-        "log": {"loglevel": "none"},
+        "log": {"loglevel": "error"},
         "inbounds": inbounds,
         "outbounds": outbounds,
         "routing": {
@@ -418,16 +443,28 @@ def run_single_xray_batch(candidates):
 
     proc = subprocess.Popen(
         ["./xray", "run", "-c", cfg_path],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True
     )
 
     first_port = base_port
+    port_ready = False
     for _ in range(40):
+        if proc.poll() is not None:
+            err = proc.stderr.read()
+            print(f"[Xray Crash Error]: {err}")
+            return []
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             if s.connect_ex(("127.0.0.1", first_port)) == 0:
+                port_ready = True
                 break
         time.sleep(0.1)
+
+    if not port_ready:
+        print("[Error] Xray did not open ports in time.")
+        proc.kill()
+        return []
 
     working = []
     try:
@@ -440,11 +477,7 @@ def run_single_xray_batch(candidates):
                 res = future.result()
                 if res:
                     working.append(res)
-                    print(f"[OK] {res[0]}ms ({len(working)}/{MAX_HEALTHY_CONFIGS})")
-                    if len(working) >= MAX_HEALTHY_CONFIGS:
-                        for f in futures:
-                            f.cancel()
-                        break
+                    print(f"[OK] {res[0]}ms (Total healthy: {len(working)})")
     finally:
         proc.terminate()
         try:
@@ -471,26 +504,27 @@ def main():
             seen_fp.add(fp)
             unique_configs.append(uri)
 
-    print(f"Total unique Iran-friendly configs: {len(unique_configs)}")
+    print(f"Total unique configs: {len(unique_configs)}")
 
     print("2. Running ultra-fast TCP pre-filter...")
     tcp_candidates = asyncio.run(filter_tcp_fast(unique_configs))
     print(f"TCP alive candidates selected: {len(tcp_candidates)} (in {time.time() - t0:.1f}s)")
 
-    print("3. Testing real Telegram/YouTube/Instagram access via single Xray core...")
+    print("3. Testing real Telegram access via single Xray core (SOCKS5)...")
     working = run_single_xray_batch(tcp_candidates)
 
     working.sort(key=lambda x: x[0])
+    top_working = working[:MAX_HEALTHY_CONFIGS]
 
     renamed_uris = []
-    for idx, (delay, uri) in enumerate(working, start=1):
+    for idx, (delay, uri) in enumerate(top_working, start=1):
         if INCLUDE_PING_IN_NAME:
             final_name = f"{CUSTOM_NAME} #{idx} | {delay}ms"
         else:
             final_name = f"{CUSTOM_NAME} #{idx}"
         renamed_uris.append(rename_config(uri, final_name))
 
-    print(f"Done in {time.time() - t0:.1f}s! Healthy configs saved: {len(renamed_uris)}")
+    print(f"Done in {time.time() - t0:.1f}s! Top {len(renamed_uris)} healthy configs saved.")
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         if renamed_uris:
             f.write("\n".join(renamed_uris) + "\n")
