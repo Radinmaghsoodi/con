@@ -28,10 +28,9 @@ SOURCE_URLS = [
 
 OUTPUT_FILE = "sub"
 
+# تست واقعی فقط روی تلگرام انجام می‌شود
 TEST_TARGETS = [
     ("Telegram", "https://api.telegram.org"),
-    ("YouTube", "https://www.youtube.com/generate_204"),
-    ("Instagram", "https://www.instagram.com"),
 ]
 
 REQUIRE_ALL_TARGETS = True
@@ -475,7 +474,7 @@ def main():
     tcp_candidates = asyncio.run(filter_tcp_fast(unique_configs))
     print(f"TCP alive candidates selected: {len(tcp_candidates)} (in {time.time() - t0:.1f}s)")
 
-    print("3. Testing real Telegram/YouTube/Instagram access via single Xray core...")
+    print("3. Testing real Telegram access via single Xray core...")
     working = run_single_xray_batch(tcp_candidates)
 
     # مرتب‌سازی از کمترین پینگ به بیشترین و انتخاب ۲۰ کانفیگ برتر
