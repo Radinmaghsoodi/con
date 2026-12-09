@@ -42,8 +42,8 @@ IRAN_OPTIMIZED_ONLY = True
 CUSTOM_NAME = "DANI VPN"
 INCLUDE_PING_IN_NAME = True
 
-MAX_HEALTHY_CONFIGS = 50
-MAX_TCP_CANDIDATES = 250
+MAX_HEALTHY_CONFIGS = 20   # ذخیره ۲۰ کانفیگ برتر با کمترین پینگ واقعی
+MAX_TCP_CANDIDATES = 120   # بررسی ۱۲۰ کانفیگ سریع از نظر TCP برای گلچین کردن ۲۰ تای اول
 TCP_TIMEOUT = 1.5
 HTTP_TIMEOUT = 5
 MAX_WORKERS = 40
@@ -442,11 +442,7 @@ def run_single_xray_batch(candidates):
                 res = future.result()
                 if res:
                     working.append(res)
-                    print(f"[OK] {res[0]}ms ({len(working)}/{MAX_HEALTHY_CONFIGS})")
-                    if len(working) >= MAX_HEALTHY_CONFIGS:
-                        for f in futures:
-                            f.cancel()
-                        break
+                    print(f"[OK] {res[0]}ms (Total healthy: {len(working)})")
     finally:
         proc.terminate()
         try:
@@ -482,17 +478,19 @@ def main():
     print("3. Testing real Telegram/YouTube/Instagram access via single Xray core...")
     working = run_single_xray_batch(tcp_candidates)
 
+    # مرتب‌سازی از کمترین پینگ به بیشترین و انتخاب ۲۰ کانفیگ برتر
     working.sort(key=lambda x: x[0])
+    top_working = working[:MAX_HEALTHY_CONFIGS]
 
     renamed_uris = []
-    for idx, (delay, uri) in enumerate(working, start=1):
+    for idx, (delay, uri) in enumerate(top_working, start=1):
         if INCLUDE_PING_IN_NAME:
             final_name = f"{CUSTOM_NAME} #{idx} | {delay}ms"
         else:
             final_name = f"{CUSTOM_NAME} #{idx}"
         renamed_uris.append(rename_config(uri, final_name))
 
-    print(f"Done in {time.time() - t0:.1f}s! Healthy configs saved: {len(renamed_uris)}")
+    print(f"Done in {time.time() - t0:.1f}s! Top {len(renamed_uris)} healthy configs saved.")
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         if renamed_uris:
             f.write("\n".join(renamed_uris) + "\n")
