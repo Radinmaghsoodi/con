@@ -14,23 +14,21 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 TELEGRAM_CHANNELS = [
     "Raydikalx",
     "Outline_Vpn",
-    "v2rayng_org",
-    "PrivateVPNs",
-    "ConfigsHUB",
+
 ]
 
-# ۲. لینک‌های ساب مستقیم
+# ۲. لینک‌های ساب مستقیم (اگر ساب سالمی داشتید اینجا بگذارید)
 SOURCE_URLS = [
-    "https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_base64_Sub.txt",
-    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt",
-    "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt",
+    "https://sub.sudopingi.com:8443/sub/djMsMjQ4NTQsMTc5NTkwMDk1MA.zo7PNbi09SOzfKQXjpn1GjxbKFER32wrbDVIUH9It1A",
+    "https://nwa9o-nue7glq5z2vfrhfzk9.qej0m089csnu8b1t.workers.dev/sBl0L_UxoF-0a5/sub/raw?app=xray#%F0%9F%92%A6%20BPB%20Raw"
 ]
 
 OUTPUT_FILE = "sub"
 
-# تست واقعی فقط روی تلگرام انجام می‌شود
 TEST_TARGETS = [
     ("Telegram", "https://api.telegram.org"),
+    ("YouTube", "https://www.youtube.com/generate_204"),
+    ("Instagram", "https://www.instagram.com"),
 ]
 
 REQUIRE_ALL_TARGETS = True
@@ -41,8 +39,8 @@ IRAN_OPTIMIZED_ONLY = True
 CUSTOM_NAME = "DANI VPN"
 INCLUDE_PING_IN_NAME = True
 
-MAX_HEALTHY_CONFIGS = 20   # ذخیره ۲۰ کانفیگ برتر با کمترین پینگ واقعی
-MAX_TCP_CANDIDATES = 120   # بررسی ۱۲۰ کانفیگ سریع از نظر TCP برای گلچین کردن ۲۰ تای اول
+MAX_HEALTHY_CONFIGS = 50
+MAX_TCP_CANDIDATES = 250
 TCP_TIMEOUT = 1.5
 HTTP_TIMEOUT = 5
 MAX_WORKERS = 40
@@ -92,7 +90,8 @@ def scrape_telegram_channels(channels):
         try:
             resp = requests.get(url, headers=HEADERS, timeout=12)
             if resp.status_code == 200:
-                text = resp.text.replace("\u0026amp;", "&").replace("&amp;", "&")
+                # تبدیل کاراکترهای HTML مثل & به &
+                text = resp.text.replace("&", "&")
                 matches = CONFIG_PATTERN.findall(text)
                 print(f"[Telegram @{ch}] Found {len(matches)} configs")
                 found.extend(matches)
@@ -441,7 +440,11 @@ def run_single_xray_batch(candidates):
                 res = future.result()
                 if res:
                     working.append(res)
-                    print(f"[OK] {res[0]}ms (Total healthy: {len(working)})")
+                    print(f"[OK] {res[0]}ms ({len(working)}/{MAX_HEALTHY_CONFIGS})")
+                    if len(working) >= MAX_HEALTHY_CONFIGS:
+                        for f in futures:
+                            f.cancel()
+                        break
     finally:
         proc.terminate()
         try:
@@ -474,22 +477,20 @@ def main():
     tcp_candidates = asyncio.run(filter_tcp_fast(unique_configs))
     print(f"TCP alive candidates selected: {len(tcp_candidates)} (in {time.time() - t0:.1f}s)")
 
-    print("3. Testing real Telegram access via single Xray core...")
+    print("3. Testing real Telegram/YouTube/Instagram access via single Xray core...")
     working = run_single_xray_batch(tcp_candidates)
 
-    # مرتب‌سازی از کمترین پینگ به بیشترین و انتخاب ۲۰ کانفیگ برتر
     working.sort(key=lambda x: x[0])
-    top_working = working[:MAX_HEALTHY_CONFIGS]
 
     renamed_uris = []
-    for idx, (delay, uri) in enumerate(top_working, start=1):
+    for idx, (delay, uri) in enumerate(working, start=1):
         if INCLUDE_PING_IN_NAME:
             final_name = f"{CUSTOM_NAME} #{idx} | {delay}ms"
         else:
             final_name = f"{CUSTOM_NAME} #{idx}"
         renamed_uris.append(rename_config(uri, final_name))
 
-    print(f"Done in {time.time() - t0:.1f}s! Top {len(renamed_uris)} healthy configs saved.")
+    print(f"Done in {time.time() - t0:.1f}s! Healthy configs saved: {len(renamed_uris)}")
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         if renamed_uris:
             f.write("\n".join(renamed_uris) + "\n")
