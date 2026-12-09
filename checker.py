@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 TELEGRAM_CHANNELS = [
     "Raydikalx",
     "Outline_Vpn",
+    "napsternetv",
+    "configpluse",
 ]
 
 SOURCE_URLS = [
