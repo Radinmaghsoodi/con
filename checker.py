@@ -38,7 +38,7 @@ REQUIRE_ALL_TARGETS = True
 # فیلتر اختصاصی ایران: فقط کانفیگ‌های دارای Reality یا TLS نگه داشته شوند
 IRAN_OPTIMIZED_ONLY = True
 
-CUSTOM_NAME = "Radin VPN"
+CUSTOM_NAME = "DANI VPN"
 INCLUDE_PING_IN_NAME = True
 
 MAX_HEALTHY_CONFIGS = 50
