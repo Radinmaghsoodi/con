@@ -2,7 +2,11 @@ name: Auto Update Working Configs
 
 on:
   schedule:
-    - cron: '*/20 * * * *'
+    - cron: '*/30 * * * *'
+  push:
+    paths:
+      - 'checker.py'
+      - '.github/workflows/update_sub.yml'
   workflow_dispatch:
 
 permissions:
@@ -22,7 +26,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install Python dependencies
-        run: pip install requests pysocks
+        run: pip install requests
 
       - name: Download Xray-core
         run: |
@@ -39,4 +43,5 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git add sub
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update working configs" && git push)
+          git commit --allow-empty -m "Update working configs"
+          git push
