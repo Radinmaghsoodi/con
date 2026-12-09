@@ -10,7 +10,7 @@ import subprocess
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# ۱. یوزرنیم کانال‌های تلگرامی عمومی (بدون @)
+# ۱. کانال‌های تلگرامی عمومی (بدون @)
 TELEGRAM_CHANNELS = [
     "Raydikalx",
     "Outline_Vpn",
@@ -30,15 +30,15 @@ TEST_TARGETS = [
 ]
 
 REQUIRE_ALL_TARGETS = False
-IRAN_OPTIMIZED_ONLY = False
+IRAN_OPTIMIZED_ONLY = True
 
 CUSTOM_NAME = "DANI VPN"
 INCLUDE_PING_IN_NAME = True
 
-MAX_HEALTHY_CONFIGS = 20
-MAX_TCP_CANDIDATES = 120
+MAX_HEALTHY_CONFIGS = 20          # سقف کل کانفیگ‌های نهایی در فایل sub (ساب + تلگرام روی هم)
+MAX_FREE_TCP_CANDIDATES = 60      # تعداد کانفیگ‌های تلگرامی که وارد تست Xray می‌شوند
 BATCH_SIZE = 15
-TCP_TIMEOUT = 2.0
+TCP_TIMEOUT = 2.5
 HTTP_TIMEOUT = 7
 MAX_WORKERS = 15
 
@@ -46,7 +46,7 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 }
 
-CONFIG_PATTERN = re.compile(r'(?:vless|vmess|trojan|ss)://[^\s<>"\'`]+')
+CONFIG_PATTERN = re.compile(r'(?:vless|vmess|trojan)://[^\s<>"\'`]+')
 
 def get_base_fingerprint(uri):
     uri = uri.strip()
@@ -61,6 +61,9 @@ def get_base_fingerprint(uri):
     return uri.split("#")[0].strip()
 
 def is_iran_friendly(uri):
+    """فیلتر کردن پروتکل‌های منسوخ مثل ss:// و نگه داشتن فقط TLS و Reality"""
+    if uri.startswith("ss://"):
+        return False
     if not IRAN_OPTIMIZED_ONLY:
         return True
     if uri.startswith("vless://"):
@@ -113,7 +116,7 @@ def fetch_sub_urls(urls):
             lines = [
                 line.strip() for line in content.splitlines()
                 if line.strip() and not line.strip().startswith("#")
-                and line.strip().startswith(("vless://", "vmess://", "trojan://", "ss://"))
+                and line.strip().startswith(("vless://", "vmess://", "trojan://"))
             ]
             print(f"[Sub URL] Fetched {len(lines)} configs from {url[:45]}...")
             found.extend(lines)
@@ -130,15 +133,6 @@ def extract_host_port(uri):
         elif uri.startswith(("vless://", "trojan://")):
             parsed = urllib.parse.urlparse(uri)
             return parsed.hostname, parsed.port or 443
-        elif uri.startswith("ss://"):
-            raw = uri.replace("ss://", "").split("#")[0]
-            if "@" in raw:
-                host_part = raw.split("@", 1)[1]
-            else:
-                decoded = base64.b64decode(raw + "==").decode("utf-8")
-                host_part = decoded.rsplit("@", 1)[1]
-            host, port = host_part.rsplit(":", 1)
-            return host, int(port)
     except Exception:
         pass
     return None, None
@@ -159,15 +153,18 @@ async def check_tcp_single(sem, uri):
         except Exception:
             return None
 
-async def filter_tcp_fast(uris):
+async def filter_tcp_fast(uris, limit):
+    if not uris:
+        return []
     sem = asyncio.Semaphore(250)
     tasks = [check_tcp_single(sem, uri) for uri in uris]
     results = await asyncio.gather(*tasks)
     alive = [r for r in results if r is not None]
     alive.sort(key=lambda x: x[0])
-    return [uri for _, uri in alive[:MAX_TCP_CANDIDATES]]
+    return [uri for _, uri in alive[:limit]]
 
 def rename_config(uri, new_name):
+    """نام‌گذاری دقیق و تمیز برای نمایش صحیح در تمام کلاینت‌ها"""
     uri = uri.strip()
     if uri.startswith("vmess://"):
         try:
@@ -180,7 +177,7 @@ def rename_config(uri, new_name):
             return uri
     else:
         base_uri = uri.split("#")[0].strip()
-        encoded_name = urllib.parse.quote(new_name, safe="")
+        encoded_name = urllib.parse.quote(new_name, safe=" -")
         return f"{base_uri}#{encoded_name}"
 
 def parse_vless(uri):
@@ -269,41 +266,6 @@ def parse_trojan(uri):
         "streamSettings": stream
     }
 
-def parse_ss(uri):
-    raw = uri.replace("ss://", "").split("#")[0]
-    if "@" in raw:
-        cred_part, host_part = raw.split("@", 1)
-        try:
-            decoded_cred = base64.b64decode(cred_part + "==").decode("utf-8")
-            method, password = decoded_cred.split(":", 1)
-        except Exception:
-            method, password = urllib.parse.unquote(cred_part).split(":", 1)
-        host, port = host_part.rsplit(":", 1)
-    else:
-        decoded = base64.b64decode(raw + "==").decode("utf-8")
-        cred_part, host_part = decoded.rsplit("@", 1)
-        method, password = cred_part.split(":", 1)
-        host, port = host_part.rsplit(":", 1)
-
-    valid_methods = {
-        "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305",
-        "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm"
-    }
-    if method not in valid_methods:
-        return None
-
-    return {
-        "protocol": "shadowsocks",
-        "settings": {
-            "servers": [{
-                "address": host,
-                "port": int(port),
-                "method": method,
-                "password": password
-            }]
-        }
-    }
-
 def build_stream_settings(params, default_host):
     net = params.get("type") or "tcp"
     if net not in ("tcp", "ws", "grpc", "httpupgrade", "xhttp", "splithttp"):
@@ -367,8 +329,6 @@ def uri_to_outbound(uri):
         return parse_vmess(uri)
     elif uri.startswith("trojan://"):
         return parse_trojan(uri)
-    elif uri.startswith("ss://"):
-        return parse_ss(uri)
     return None
 
 def test_port_real(port, uri):
@@ -503,51 +463,64 @@ def test_xray_chunk(chunk_uris, base_port):
 
     return working
 
-def run_all_batches(candidates):
+def run_all_batches(candidate_uris):
     all_working = []
-    for i in range(0, len(candidates), BATCH_SIZE):
-        chunk = candidates[i:i + BATCH_SIZE]
+    for i in range(0, len(candidate_uris), BATCH_SIZE):
+        chunk = candidate_uris[i:i + BATCH_SIZE]
         base_port = 30000 + i
         res = test_xray_chunk(chunk, base_port)
         all_working.extend(res)
         print(f"Batch {i // BATCH_SIZE + 1}: found {len(res)} healthy (Total so far: {len(all_working)})")
-        if len(all_working) >= MAX_HEALTHY_CONFIGS * 2:
-            break
     return all_working
 
 def main():
     t0 = time.time()
-    print("1. Fetching configs from Telegram channels & Sub URLs...")
-    raw_configs = scrape_telegram_channels(TELEGRAM_CHANNELS) + fetch_sub_urls(SOURCE_URLS)
+    print("1. Fetching Sub URLs & Telegram channels...")
+    sub_raw = fetch_sub_urls(SOURCE_URLS)
+    tg_raw = scrape_telegram_channels(TELEGRAM_CHANNELS)
 
     seen_fp = set()
-    unique_configs = []
-    for uri in raw_configs:
+    sub_unique = []
+    for uri in sub_raw:
         if not is_iran_friendly(uri):
             continue
         fp = get_base_fingerprint(uri)
         if fp not in seen_fp:
             seen_fp.add(fp)
-            unique_configs.append(uri)
+            sub_unique.append(uri)
 
-    print(f"Total unique configs: {len(unique_configs)}")
+    tg_unique = []
+    for uri in tg_raw:
+        if not is_iran_friendly(uri):
+            continue
+        fp = get_base_fingerprint(uri)
+        if fp not in seen_fp:
+            seen_fp.add(fp)
+            tg_unique.append(uri)
 
-    print("2. Running ultra-fast TCP pre-filter...")
-    tcp_candidates = asyncio.run(filter_tcp_fast(unique_configs))
-    print(f"TCP alive candidates selected: {len(tcp_candidates)} (in {time.time() - t0:.1f}s)")
+    print(f"Sub configs: {len(sub_unique)} | Telegram configs: {len(tg_unique)}")
 
-    print("3. Testing real Telegram & Google 204 access via Xray batches...")
-    working = run_all_batches(tcp_candidates)
+    print("2. Running TCP pre-filter...")
+    # تمام کانفیگ‌های ساب شخصی + ۶۰ کانفیگ برتر تلگرامی وارد تست Xray می‌شوند
+    sub_alive = asyncio.run(filter_tcp_fast(sub_unique, limit=len(sub_unique)))
+    tg_alive = asyncio.run(filter_tcp_fast(tg_unique, limit=MAX_FREE_TCP_CANDIDATES))
 
+    combined_candidates = sub_alive + tg_alive
+    print(f"Total candidates for Xray test: {len(combined_candidates)} (Sub: {len(sub_alive)}, Telegram: {len(tg_alive)})")
+
+    print("3. Testing real access via Xray batches...")
+    working = run_all_batches(combined_candidates)
+
+    # مرتب‌سازی یکپارچه تمام کانفیگ‌ها بر اساس کمترین پینگ واقعی و انتخاب ۲۰ تای برتر
     working.sort(key=lambda x: x[0])
     top_working = working[:MAX_HEALTHY_CONFIGS]
 
     renamed_uris = []
     for idx, (delay, uri) in enumerate(top_working, start=1):
         if INCLUDE_PING_IN_NAME:
-            final_name = f"{CUSTOM_NAME} #{idx} | {delay}ms"
+            final_name = f"{CUSTOM_NAME} {idx} {delay}ms"
         else:
-            final_name = f"{CUSTOM_NAME} #{idx}"
+            final_name = f"{CUSTOM_NAME} {idx}"
         renamed_uris.append(rename_config(uri, final_name))
 
     print(f"Done in {time.time() - t0:.1f}s! Top {len(renamed_uris)} healthy configs saved.")
