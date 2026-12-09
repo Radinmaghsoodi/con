@@ -10,16 +10,14 @@ import subprocess
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# ۱. کانال‌های تلگرامی عمومی (بدون @)
 TELEGRAM_CHANNELS = [
     "Raydikalx",
     "Outline_Vpn",
 ]
 
-# ۲. لینک‌های ساب مستقیم شما
 SOURCE_URLS = [
-    "https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_base64_Sub.txt",
-    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt",
+    "https://sub.sudopingi.com:8443/sub/djMsMjQ4NTQsMTc5NTkwMDk1MA.zo7PNbi09SOzfKQXjpn1GjxbKFER32wrbDVIUH9It1A",
+    "https://nwa9o-nue7glq5z2vfrhfzk9.qej0m089csnu8b1t.workers.dev/sBl0L_UxoF-0a5/sub/raw?app=xray#%F0%9F%92%A6%20BPB%20Raw",
 ]
 
 OUTPUT_FILE = "sub"
@@ -35,11 +33,13 @@ IRAN_OPTIMIZED_ONLY = True
 CUSTOM_NAME = "DANI VPN"
 INCLUDE_PING_IN_NAME = True
 
-MAX_HEALTHY_CONFIGS = 20          # سقف کل کانفیگ‌های نهایی در فایل sub (ساب + تلگرام روی هم)
-MAX_FREE_TCP_CANDIDATES = 60      # تعداد کانفیگ‌های تلگرامی که وارد تست Xray می‌شوند
+MAX_HEALTHY_CONFIGS = 20          # تعداد نهایی کانفیگ‌های برتر ذخیره‌شده در فایل sub
+EARLY_STOP_HEALTHY = 80           # پیدا کردن حداکثر ۸۰ کانفیگ سالم و گلچین ۲۰ تای برتر از بین آن‌ها
+MAX_SUB_TCP_CANDIDATES = 250      # تست کامل تمام کانفیگ‌های ساب‌های شخصی شما
+MAX_FREE_TCP_CANDIDATES = 60      # سقف تست کانفیگ‌های تلگرامی
 BATCH_SIZE = 15
-TCP_TIMEOUT = 2.5
-HTTP_TIMEOUT = 7
+TCP_TIMEOUT = 2.0
+HTTP_TIMEOUT = 6
 MAX_WORKERS = 15
 
 HEADERS = {
@@ -61,7 +61,6 @@ def get_base_fingerprint(uri):
     return uri.split("#")[0].strip()
 
 def is_iran_friendly(uri):
-    """فیلتر کردن پروتکل‌های منسوخ مثل ss:// و نگه داشتن فقط TLS و Reality"""
     if uri.startswith("ss://"):
         return False
     if not IRAN_OPTIMIZED_ONLY:
@@ -164,7 +163,6 @@ async def filter_tcp_fast(uris, limit):
     return [uri for _, uri in alive[:limit]]
 
 def rename_config(uri, new_name):
-    """نام‌گذاری دقیق و تمیز برای نمایش صحیح در تمام کلاینت‌ها"""
     uri = uri.strip()
     if uri.startswith("vmess://"):
         try:
@@ -268,10 +266,16 @@ def parse_trojan(uri):
 
 def build_stream_settings(params, default_host):
     net = params.get("type") or "tcp"
-    if net not in ("tcp", "ws", "grpc", "httpupgrade", "xhttp", "splithttp"):
+    if net in ("xhttp", "splithttp"):
+        net = "xhttp"
+    if net not in ("tcp", "ws", "grpc", "httpupgrade", "xhttp"):
         return None
     security = params.get("security") or "none"
     if security not in ("none", "tls", "reality"):
+        return None
+
+    # جلوگیری از خطای کرش Xray: Reality فقط با tcp/raw، xhttp و grpc سازگار است
+    if security == "reality" and net not in ("tcp", "xhttp", "grpc"):
         return None
 
     stream = {"network": net, "security": security}
@@ -314,8 +318,7 @@ def build_stream_settings(params, default_host):
             "path": params.get("path") or "/",
             "host": params.get("host") or default_host
         }
-    elif net in ("xhttp", "splithttp"):
-        stream["network"] = "xhttp"
+    elif net == "xhttp":
         stream["xhttpSettings"] = {
             "path": params.get("path") or "/",
             "host": params.get("host") or default_host
@@ -466,6 +469,8 @@ def test_xray_chunk(chunk_uris, base_port):
 def run_all_batches(candidate_uris):
     all_working = []
     for i in range(0, len(candidate_uris), BATCH_SIZE):
+        if len(all_working) >= EARLY_STOP_HEALTHY:
+            break
         chunk = candidate_uris[i:i + BATCH_SIZE]
         base_port = 30000 + i
         res = test_xray_chunk(chunk, base_port)
@@ -501,8 +506,7 @@ def main():
     print(f"Sub configs: {len(sub_unique)} | Telegram configs: {len(tg_unique)}")
 
     print("2. Running TCP pre-filter...")
-    # تمام کانفیگ‌های ساب شخصی + ۶۰ کانفیگ برتر تلگرامی وارد تست Xray می‌شوند
-    sub_alive = asyncio.run(filter_tcp_fast(sub_unique, limit=len(sub_unique)))
+    sub_alive = asyncio.run(filter_tcp_fast(sub_unique, limit=MAX_SUB_TCP_CANDIDATES))
     tg_alive = asyncio.run(filter_tcp_fast(tg_unique, limit=MAX_FREE_TCP_CANDIDATES))
 
     combined_candidates = sub_alive + tg_alive
@@ -511,7 +515,6 @@ def main():
     print("3. Testing real access via Xray batches...")
     working = run_all_batches(combined_candidates)
 
-    # مرتب‌سازی یکپارچه تمام کانفیگ‌ها بر اساس کمترین پینگ واقعی و انتخاب ۲۰ تای برتر
     working.sort(key=lambda x: x[0])
     top_working = working[:MAX_HEALTHY_CONFIGS]
 
