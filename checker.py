@@ -14,13 +14,16 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 TELEGRAM_CHANNELS = [
     "Raydikalx",
     "Outline_Vpn",
-
+    "v2rayng_org",
+    "PrivateVPNs",
+    "ConfigsHUB",
 ]
 
-# ۲. لینک‌های ساب مستقیم (اگر ساب سالمی داشتید اینجا بگذارید)
+# ۲. لینک‌های ساب مستقیم
 SOURCE_URLS = [
     "https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_base64_Sub.txt",
-    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt"
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt",
+    "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt",
 ]
 
 OUTPUT_FILE = "sub"
@@ -90,8 +93,7 @@ def scrape_telegram_channels(channels):
         try:
             resp = requests.get(url, headers=HEADERS, timeout=12)
             if resp.status_code == 200:
-                # تبدیل کاراکترهای HTML مثل & به &
-                text = resp.text.replace("&", "&")
+                text = resp.text.replace("\u0026amp;", "&").replace("&amp;", "&")
                 matches = CONFIG_PATTERN.findall(text)
                 print(f"[Telegram @{ch}] Found {len(matches)} configs")
                 found.extend(matches)
