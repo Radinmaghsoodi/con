@@ -11,16 +11,11 @@ import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 TELEGRAM_CHANNELS = [
-    "Raydikalx",
     "Outline_Vpn",
-    "napsternetv",
-    "configpluse",
 ]
 
 SOURCE_URLS = [
-    "https://raw.githubusercontent.com/hiddify/hiddify-app/refs/heads/main/test.configs/mahsa",
-    "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt ",
-    "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/hiddify/Anonymous_Serverless.jsonc",
+    "https://nwa9o-nue7glq5z2vfrhfzk9.qej0m089csnu8b1t.workers.dev/sBl0L_UxoF-0a5/sub/raw?app=xray#%F0%9F%92%A6%20BPB%20Raw",
 ]
 
 OUTPUT_FILE = "sub"
