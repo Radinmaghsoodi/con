@@ -37,7 +37,7 @@ INCLUDE_PING_IN_NAME = True
 
 MAX_HEALTHY_CONFIGS = 20
 MAX_TCP_CANDIDATES = 120
-BATCH_SIZE = 15   # تقسیم به دسته‌های ۱۵ تایی تا خرابی یک کانفیگ کل برنامه را متوقف نکند
+BATCH_SIZE = 15
 TCP_TIMEOUT = 2.0
 HTTP_TIMEOUT = 7
 MAX_WORKERS = 15
@@ -188,6 +188,10 @@ def parse_vless(uri):
     if not parsed.hostname or not parsed.username:
         return None
     params = dict(urllib.parse.parse_qsl(parsed.query))
+    # Xray 26+ کانفیگ‌های vless بدون tls یا reality را روی IP عمومی رد می‌کند
+    security = params.get("security") or "none"
+    if security not in ("tls", "reality"):
+        return None
     stream = build_stream_settings(params, parsed.hostname)
     if not stream:
         return None
@@ -312,9 +316,9 @@ def build_stream_settings(params, default_host):
     stream = {"network": net, "security": security}
 
     if security == "tls":
+        # حذف allowInsecure که در Xray 26+ حذف شده است
         stream["tlsSettings"] = {
             "serverName": params.get("sni") or params.get("host") or default_host,
-            "allowInsecure": True,
             "fingerprint": params.get("fp") or "chrome"
         }
         if params.get("alpn"):
