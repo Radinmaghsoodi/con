@@ -1,54 +1,57 @@
 import os
+import re
 import json
 import time
 import socket
+import asyncio
 import base64
 import urllib.parse
 import subprocess
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# لینک‌های ساب مبدا را اینجا قرار دهید
+# ۱. یوزرنیم کانال‌های تلگرامی عمومی (بدون @) که کانفیگ می‌گذارند
+TELEGRAM_CHANNELS = [
+    "v2rayngvpn",
+    "Outline_Vpn",
+    "PrivateVPNs",
+    "DirectVPN",
+    "v2ray_outlineir",
+    "ConfigsHUB",
+]
+
+# ۲. لینک‌های ساب مستقیم (اگر ساب سالمی داشتید اینجا بگذارید)
 SOURCE_URLS = [
     "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt",
 ]
 
 OUTPUT_FILE = "sub"
 
-# آدرس‌های تست واقعی (پینگ بر اساس میانگین یا حداکثر زمان پاسخ این سایت‌ها محاسبه می‌شود)
 TEST_TARGETS = [
     ("Telegram", "https://api.telegram.org"),
     ("YouTube", "https://www.youtube.com/generate_204"),
     ("Instagram", "https://www.instagram.com"),
 ]
 
-# اگر True باشد کانفیگ باید هر ۳ سایت را باز کند؛ اگر False باشد باز کردن حداقل یکی کافیست
 REQUIRE_ALL_TARGETS = True
+
+# فیلتر اختصاصی ایران: فقط کانفیگ‌های دارای Reality یا TLS نگه داشته شوند
+IRAN_OPTIMIZED_ONLY = True
 
 CUSTOM_NAME = "Radin VPN"
 INCLUDE_PING_IN_NAME = True
 
-TIMEOUT = 7
-MAX_WORKERS = 20
+MAX_HEALTHY_CONFIGS = 50
+MAX_TCP_CANDIDATES = 250
+TCP_TIMEOUT = 1.5
+HTTP_TIMEOUT = 5
+MAX_WORKERS = 40
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 }
 
-def get_free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-def wait_for_port(port, timeout=3.0):
-    start = time.time()
-    while time.time() - start < timeout:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(0.2)
-            if s.connect_ex(("127.0.0.1", port)) == 0:
-                return True
-        time.sleep(0.1)
-    return False
+CONFIG_PATTERN = re.compile(r'(?:vless|vmess|trojan|ss)://[^\s<>"\'`]+')
 
 def get_base_fingerprint(uri):
     uri = uri.strip()
@@ -62,14 +65,50 @@ def get_base_fingerprint(uri):
             return uri
     return uri.split("#")[0].strip()
 
-def fetch_all_configs(urls):
-    all_configs = []
+def is_iran_friendly(uri):
+    """فیلتر کردن کانفیگ‌های مقاوم در برابر فیلترینگ ایران (Reality و TLS)"""
+    if not IRAN_OPTIMIZED_ONLY:
+        return True
+    if uri.startswith("vless://"):
+        return "security=reality" in uri or "security=tls" in uri
+    if uri.startswith("trojan://"):
+        return True
+    if uri.startswith("vmess://"):
+        try:
+            raw = uri.replace("vmess://", "").split("#")[0]
+            data = json.loads(base64.b64decode(raw + "==").decode("utf-8"))
+            return data.get("tls") == "tls"
+        except Exception:
+            return False
+    return False
+
+def scrape_telegram_channels(channels):
+    found = []
+    for ch in channels:
+        ch = ch.strip().lstrip("@")
+        if not ch:
+            continue
+        url = f"https://t.me/s/{ch}"
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=12)
+            if resp.status_code == 200:
+                # تبدیل کاراکترهای HTML مثل & به &
+                text = resp.text.replace("&", "&")
+                matches = CONFIG_PATTERN.findall(text)
+                print(f"[Telegram @{ch}] Found {len(matches)} configs")
+                found.extend(matches)
+        except Exception as e:
+            print(f"[Telegram Error @{ch}] {e}")
+    return found
+
+def fetch_sub_urls(urls):
+    found = []
     for url in urls:
         url = url.strip()
         if not url:
             continue
         try:
-            resp = requests.get(url, timeout=15)
+            resp = requests.get(url, headers=HEADERS, timeout=15)
             resp.raise_for_status()
             content = resp.text.strip()
             try:
@@ -83,11 +122,57 @@ def fetch_all_configs(urls):
                 if line.strip() and not line.strip().startswith("#")
                 and line.strip().startswith(("vless://", "vmess://", "trojan://", "ss://"))
             ]
-            print(f"[Fetched] {len(lines)} configs from {url[:45]}...")
-            all_configs.extend(lines)
+            print(f"[Sub URL] Fetched {len(lines)} configs from {url[:45]}...")
+            found.extend(lines)
         except Exception as e:
-            print(f"[Error] Failed to fetch {url[:45]}... ({e})")
-    return all_configs
+            print(f"[Sub Error] {url[:45]}... ({e})")
+    return found
+
+def extract_host_port(uri):
+    try:
+        if uri.startswith("vmess://"):
+            raw = uri.replace("vmess://", "").split("#")[0]
+            data = json.loads(base64.b64decode(raw + "==").decode("utf-8"))
+            return data["add"], int(data["port"])
+        elif uri.startswith(("vless://", "trojan://")):
+            parsed = urllib.parse.urlparse(uri)
+            return parsed.hostname, parsed.port or 443
+        elif uri.startswith("ss://"):
+            raw = uri.replace("ss://", "").split("#")[0]
+            if "@" in raw:
+                host_part = raw.split("@", 1)[1]
+            else:
+                decoded = base64.b64decode(raw + "==").decode("utf-8")
+                host_part = decoded.rsplit("@", 1)[1]
+            host, port = host_part.rsplit(":", 1)
+            return host, int(port)
+    except Exception:
+        pass
+    return None, None
+
+async def check_tcp_single(sem, uri):
+    host, port = extract_host_port(uri)
+    if not host or not port:
+        return None
+    async with sem:
+        start = time.time()
+        try:
+            conn = asyncio.open_connection(host, port)
+            reader, writer = await asyncio.wait_for(conn, timeout=TCP_TIMEOUT)
+            latency = time.time() - start
+            writer.close()
+            await writer.wait_closed()
+            return (latency, uri)
+        except Exception:
+            return None
+
+async def filter_tcp_fast(uris):
+    sem = asyncio.Semaphore(300)
+    tasks = [check_tcp_single(sem, uri) for uri in uris]
+    results = await asyncio.gather(*tasks)
+    alive = [r for r in results if r is not None]
+    alive.sort(key=lambda x: x[0])
+    return [uri for _, uri in alive[:MAX_TCP_CANDIDATES]]
 
 def rename_config(uri, new_name):
     uri = uri.strip()
@@ -250,117 +335,152 @@ def uri_to_outbound(uri):
         return parse_ss(uri)
     return None
 
-def test_single_config(index, uri):
-    proc = None
-    local_port = get_free_port()
-    cfg_path = f"/tmp/xray_{index}_{local_port}.json"
-    try:
-        outbound = uri_to_outbound(uri)
-        if not outbound:
-            return None
+def test_port_real(port, uri):
+    session = requests.Session()
+    session.trust_env = False
+    session.headers.update(HEADERS)
+    proxies = {
+        "http": f"http://127.0.0.1:{port}",
+        "https": f"http://127.0.0.1:{port}"
+    }
 
-        outbound["tag"] = "proxy"
-        config = {
-            "log": {"loglevel": "none"},
-            "inbounds": [{
-                "port": local_port,
+    delays = []
+    for _, url in TEST_TARGETS:
+        try:
+            start_time = time.time()
+            resp = session.get(url, proxies=proxies, timeout=HTTP_TIMEOUT, allow_redirects=True)
+            elapsed = int((time.time() - start_time) * 1000)
+
+            if resp.status_code in (200, 204, 302) and elapsed < (HTTP_TIMEOUT * 1000):
+                delays.append(elapsed)
+            elif REQUIRE_ALL_TARGETS:
+                return None
+        except Exception:
+            if REQUIRE_ALL_TARGETS:
+                return None
+
+    if not delays:
+        return None
+
+    avg_delay = int(sum(delays) / len(delays))
+    return (avg_delay, uri)
+
+def run_single_xray_batch(candidates):
+    inbounds = []
+    outbounds = [{"protocol": "blackhole", "tag": "block"}]
+    rules = []
+    port_map = {}
+
+    base_port = 30000
+    valid_idx = 0
+
+    for uri in candidates:
+        try:
+            ob = uri_to_outbound(uri)
+            if not ob:
+                continue
+            in_tag = f"in_{valid_idx}"
+            out_tag = f"out_{valid_idx}"
+            port = base_port + valid_idx
+
+            ob["tag"] = out_tag
+            inbounds.append({
+                "tag": in_tag,
+                "port": port,
                 "listen": "127.0.0.1",
                 "protocol": "http"
-            }],
-            "outbounds": [
-                outbound,
-                {"protocol": "blackhole", "tag": "block"}
-            ],
-            "routing": {
-                "domainStrategy": "AsIs",
-                "rules": [{
-                    "type": "field",
-                    "port": "0-65535",
-                    "outboundTag": "proxy"
-                }]
-            }
+            })
+            outbounds.append(ob)
+            rules.append({
+                "type": "field",
+                "inboundTag": [in_tag],
+                "outboundTag": out_tag
+            })
+            port_map[port] = uri
+            valid_idx += 1
+        except Exception:
+            continue
+
+    if not port_map:
+        return []
+
+    cfg_path = "/tmp/xray_master.json"
+    master_config = {
+        "log": {"loglevel": "none"},
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "routing": {
+            "domainStrategy": "AsIs",
+            "rules": rules
         }
+    }
 
-        with open(cfg_path, "w") as f:
-            json.dump(config, f)
+    with open(cfg_path, "w") as f:
+        json.dump(master_config, f)
 
-        proc = subprocess.Popen(
-            ["./xray", "run", "-c", cfg_path],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL
-        )
+    proc = subprocess.Popen(
+        ["./xray", "run", "-c", cfg_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL
+    )
 
-        if not wait_for_port(local_port, timeout=3.0):
-            return None
-
-        session = requests.Session()
-        session.trust_env = False
-        session.headers.update(HEADERS)
-        proxies = {
-            "http": f"http://127.0.0.1:{local_port}",
-            "https": f"http://127.0.0.1:{local_port}"
-        }
-
-        delays = []
-        for site_name, url in TEST_TARGETS:
-            try:
-                start_time = time.time()
-                resp = session.get(url, proxies=proxies, timeout=TIMEOUT, allow_redirects=True)
-                elapsed = int((time.time() - start_time) * 1000)
-
-                # کدهای وضعیت 200، 204 یا 302 نشان‌دهنده پاسخ واقعی سرور مقصد است
-                if resp.status_code in (200, 204, 302) and elapsed < (TIMEOUT * 1000):
-                    delays.append(elapsed)
-                elif REQUIRE_ALL_TARGETS:
-                    return None
-            except Exception:
-                if REQUIRE_ALL_TARGETS:
-                    return None
-
-        if not delays:
-            return None
-
-        avg_delay = int(sum(delays) / len(delays))
-        print(f"[OK] Avg: {avg_delay}ms (Passed {len(delays)}/{len(TEST_TARGETS)})")
-        return (avg_delay, uri)
-
-    except Exception:
-        pass
-    finally:
-        if proc:
-            try:
-                proc.terminate()
-                proc.wait(timeout=2)
-            except Exception:
-                proc.kill()
-        if os.path.exists(cfg_path):
-            os.remove(cfg_path)
-    return None
-
-def main():
-    print("Fetching configs from sources...")
-    raw_configs = fetch_all_configs(SOURCE_URLS)
-
-    seen_fingerprints = set()
-    unique_configs = []
-    for uri in raw_configs:
-        fp = get_base_fingerprint(uri)
-        if fp not in seen_fingerprints:
-            seen_fingerprints.add(fp)
-            unique_configs.append(uri)
-
-    print(f"Total unique configs to test: {len(unique_configs)}")
+    first_port = base_port
+    for _ in range(40):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if s.connect_ex(("127.0.0.1", first_port)) == 0:
+                break
+        time.sleep(0.1)
 
     working = []
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        futures = {
-            executor.submit(test_single_config, idx, uri): uri
-            for idx, uri in enumerate(unique_configs)
-        }
-        for future in as_completed(futures):
-            result = future.result()
-            if result:
-                working.append(result)
+    try:
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+            futures = {
+                executor.submit(test_port_real, port, uri): port
+                for port, uri in port_map.items()
+            }
+            for future in as_completed(futures):
+                res = future.result()
+                if res:
+                    working.append(res)
+                    print(f"[OK] {res[0]}ms ({len(working)}/{MAX_HEALTHY_CONFIGS})")
+                    if len(working) >= MAX_HEALTHY_CONFIGS:
+                        for f in futures:
+                            f.cancel()
+                        break
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            proc.kill()
+        if os.path.exists(cfg_path):
+            os.remove(cfg_path)
+
+    return working
+
+def main():
+    t0 = time.time()
+    print("1. Fetching configs from Telegram channels & Sub URLs...")
+    raw_configs = scrape_telegram_channels(TELEGRAM_CHANNELS) + fetch_sub_urls(SOURCE_URLS)
+
+    seen_fp = set()
+    unique_configs = []
+    for uri in raw_configs:
+        if not is_iran_friendly(uri):
+            continue
+        fp = get_base_fingerprint(uri)
+        if fp not in seen_fp:
+            seen_fp.add(fp)
+            unique_configs.append(uri)
+
+    print(f"Total unique Iran-friendly configs: {len(unique_configs)}")
+
+    print("2. Running ultra-fast TCP pre-filter...")
+    tcp_candidates = asyncio.run(filter_tcp_fast(unique_configs))
+    print(f"TCP alive candidates selected: {len(tcp_candidates)} (in {time.time() - t0:.1f}s)")
+
+    print("3. Testing real Telegram/YouTube/Instagram access via single Xray core...")
+    working = run_single_xray_batch(tcp_candidates)
 
     working.sort(key=lambda x: x[0])
 
@@ -372,7 +492,7 @@ def main():
             final_name = f"{CUSTOM_NAME} #{idx}"
         renamed_uris.append(rename_config(uri, final_name))
 
-    print(f"Healthy configs saved: {len(renamed_uris)}")
+    print(f"Done in {time.time() - t0:.1f}s! Healthy configs saved: {len(renamed_uris)}")
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         if renamed_uris:
             f.write("\n".join(renamed_uris) + "\n")
