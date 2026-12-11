@@ -12,10 +12,16 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 TELEGRAM_CHANNELS = [
     "Outline_Vpn",
+    "Raydikalx",
+    "v2rayng_org",
+    "PrivateVPNs",
+    "ConfigsHUB",
 ]
 
 SOURCE_URLS = [
     "https://nwa9o-nue7glq5z2vfrhfzk9.qej0m089csnu8b1t.workers.dev/sBl0L_UxoF-0a5/sub/raw?app=xray#%F0%9F%92%A6%20BPB%20Raw",
+    "https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_base64_Sub.txt",
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt",
 ]
 
 OUTPUT_FILE = "sub"
@@ -34,7 +40,7 @@ INCLUDE_PING_IN_NAME = True
 MAX_HEALTHY_CONFIGS = 20          # تعداد نهایی کانفیگ‌های برتر ذخیره‌شده در فایل sub
 EARLY_STOP_HEALTHY = 80           # پیدا کردن حداکثر ۸۰ کانفیگ سالم و گلچین ۲۰ تای برتر از بین آن‌ها
 MAX_SUB_TCP_CANDIDATES = 250      # تست کامل تمام کانفیگ‌های ساب‌های شخصی شما
-MAX_FREE_TCP_CANDIDATES = 60      # سقف تست کانفیگ‌های تلگرامی
+MAX_FREE_TCP_CANDIDATES = 80      # سقف تست کانفیگ‌های تلگرامی
 BATCH_SIZE = 15
 TCP_TIMEOUT = 2.0
 HTTP_TIMEOUT = 6
@@ -86,7 +92,7 @@ def scrape_telegram_channels(channels):
         try:
             resp = requests.get(url, headers=HEADERS, timeout=12)
             if resp.status_code == 200:
-                text = resp.text.replace("\u0026amp;", "&").replace("&", "&")
+                text = resp.text.replace("\u0026amp;", "&").replace("&amp;", "&")
                 matches = CONFIG_PATTERN.findall(text)
                 print(f"[Telegram @{ch}] Found {len(matches)} configs")
                 found.extend(matches)
@@ -167,6 +173,9 @@ def rename_config(uri, new_name):
             raw = uri.replace("vmess://", "")
             data = json.loads(base64.b64decode(raw + "==").decode("utf-8"))
             data["ps"] = new_name
+            # رفع ارور unknown "fingerprint": null در اپلیکیشن اندروید
+            if not data.get("fp"):
+                data["fp"] = "chrome"
             encoded = base64.b64encode(json.dumps(data, ensure_ascii=False).encode("utf-8")).decode("utf-8")
             return f"vmess://{encoded}"
         except Exception:
@@ -220,7 +229,7 @@ def parse_vmess(uri):
         "host": data.get("host") or "",
         "path": data.get("path") or "/",
         "alpn": data.get("alpn") or "",
-        "fp": data.get("fp") or ""
+        "fp": data.get("fp") or "chrome"
     }
     stream = build_stream_settings(params, data["add"])
     if not stream:
@@ -272,7 +281,6 @@ def build_stream_settings(params, default_host):
     if security not in ("none", "tls", "reality"):
         return None
 
-    # جلوگیری از خطای کرش Xray: Reality فقط با tcp/raw، xhttp و grpc سازگار است
     if security == "reality" and net not in ("tcp", "xhttp", "grpc"):
         return None
 
@@ -524,12 +532,12 @@ def main():
             final_name = f"{CUSTOM_NAME} {idx}"
         renamed_uris.append(rename_config(uri, final_name))
 
-    print(f"Done in {time.time() - t0:.1f}s! Top {len(renamed_uris)} healthy configs saved.")
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-        if renamed_uris:
+    print(f"Done in {time.time() - t0:.1f}s! Top {len(renamed_uris)} healthy configs found.")
+    if renamed_uris:
+        with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
             f.write("\n".join(renamed_uris) + "\n")
-        else:
-            f.write("")
+    else:
+        print("Warning: 0 healthy configs found; keeping previous sub file.")
 
 if __name__ == "__main__":
     main()
