@@ -2,7 +2,7 @@ name: Auto Update Working Configs
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '0 * * * *'
   push:
     paths:
       - 'checker.py'
